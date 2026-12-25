@@ -14,7 +14,8 @@ credit card. The add-on itself is free and open source.
 Blender 4.2 or newer.
 
 Open **[paraloncloud.com/render/blender-addon](https://paraloncloud.com/render/blender-addon)** and drag the
-button into Blender. Blender then also tells you when there is a new version.
+button into Blender. The first time, press **Add Repository**, tick **Check for Updates on Startup**, press
+**Create**, then drag the button in again. Without the tick, Blender does not look for new versions by itself.
 
 Or download `paraloncloud.zip` from the [latest release](https://github.com/ParalonCloud/paralon-blender/releases/latest)
 and drop it into Blender, or use **Preferences → Get Extensions → Install from Disk**.
