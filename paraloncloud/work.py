@@ -1,0 +1,314 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What the add-on is doing. The network and the second Blender run in worker
+threads, which never touch bpy; the panel reads this state."""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+from . import api, auth
+
+PREPARE = os.path.join(os.path.dirname(__file__), "prepare.py")
+ACTIVE = {"queued", "starting", "running"}
+KEEP = 8  # renders shown in the panel
+
+lock = threading.RLock()
+wake = threading.Event()
+folder = ""          # where the key and the list of renders are kept
+token = ""
+account = {}         # /renders/options
+jobs = []            # newest first
+busy = ""            # the one thing being done now: connect, prepare, upload
+progress = 0.0
+error = ""
+pending = None       # a packed scene waiting for "Render anyway"
+_stop = threading.Event()
+_quit = threading.Event()
+_follower = None
+
+
+def load(path):
+    global folder, token, jobs
+    folder = path
+    token = api.load_json(os.path.join(path, "account.json"), {}).get("key", "")
+    jobs = api.load_json(os.path.join(path, "renders.json"), [])
+
+
+def _save_jobs():
+    with lock:
+        api.save_json(os.path.join(folder, "renders.json"), jobs)
+
+
+def _set(**kw):
+    with lock:
+        globals().update(kw)
+
+
+def _forget_key():
+    with lock:
+        _set(token="", account={})
+        try:
+            os.remove(os.path.join(folder, "account.json"))
+        except OSError:
+            pass
+
+
+def _run(name, fn, *args):
+    """One thing at a time; its failure ends up in the panel."""
+    with lock:
+        if busy:
+            return False
+        _stop.clear()
+        _set(busy=name, progress=0.0, error="")
+
+    def body():
+        try:
+            fn(*args)
+        except api.ApiError as e:
+            if e.status == 401:
+                _forget_key()
+                _set(error="This connection was removed. Connect again.")
+            else:
+                _set(error=str(e))
+        except api.Offline as e:
+            _set(error=str(e))
+        except Exception as e:  # shown, not lost in a thread
+            _set(error=f"{type(e).__name__}: {e}")
+        finally:
+            _set(busy="")
+            wake.set()
+
+    threading.Thread(target=body, daemon=True).start()
+    return True
+
+
+def stop():
+    _stop.set()
+
+
+# --- account ---
+
+def connect(open_browser):
+    def go():
+        key = auth.connect(open_browser, _stop.is_set)
+        if key:
+            api.save_json(os.path.join(folder, "account.json"), {"key": key})
+            _set(token=key)
+            _set(account=api.Client(key).options())
+    return _run("connect", go)
+
+
+def disconnect():
+    key = token
+    _forget_key()
+    threading.Thread(target=auth.disconnect, args=(key,), daemon=True).start()
+
+
+# --- a render ---
+
+def scratch():
+    return tempfile.mkdtemp(prefix="paraloncloud-")
+
+
+def drop_pending():
+    global pending
+    with lock:
+        if pending:
+            shutil.rmtree(pending["dir"], ignore_errors=True)
+        pending = None
+
+
+def render(blender, version, copy, name, out, settings):
+    """copy: the open scene, saved into a folder of its own by the caller."""
+    drop_pending()
+    ok = _run("prepare", _prepare, blender, {"dir": os.path.dirname(copy), "file": copy, "name": name, "out": out, "settings": settings, "version": version})
+    if not ok:
+        shutil.rmtree(os.path.dirname(copy), ignore_errors=True)
+    return ok
+
+
+def render_anyway():
+    global pending
+    with lock:
+        if busy or not pending:
+            return False
+        p, pending = pending, None
+    return _run("upload", _upload, p)
+
+
+def _prepare(blender, p):
+    global pending
+    keep = False
+    try:
+        report = os.path.join(p["dir"], "report.json")
+        log = os.path.join(p["dir"], "log.txt")
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        with open(log, "wb") as out:
+            proc = subprocess.Popen([blender, "-b", "--factory-startup", "--disable-autoexec", p["file"], "-P", PREPARE, "--", report],
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **flags)
+            while proc.poll() is None:
+                if _stop.is_set() or _quit.is_set():
+                    proc.kill()
+                    proc.wait()
+                    return
+                time.sleep(0.1)
+        found = api.load_json(report, None)
+        if not found:
+            raise api.ApiError(0, "prepare", "The scene could not be packed. Pack it with File > External Data > Pack Resources and try again.")
+        if found["errors"]:
+            raise api.ApiError(0, "scene", " ".join(found["errors"]))
+        newest = newest_blender()
+        if newest and p["version"] > newest:
+            found["warnings"].append("What only Blender {}.{} has: the render uses {}.{}".format(*p["version"], *newest))
+        if found["warnings"]:
+            # The person decides: these would cost money and look wrong.
+            with lock:
+                pending = {**p, "warnings": found["warnings"]}
+            keep = True
+            return
+        keep = True
+        _set(busy="upload")
+        _upload(p)
+    finally:
+        if not keep:
+            shutil.rmtree(p["dir"], ignore_errors=True)
+
+
+def newest_blender():
+    try:
+        return max(tuple(int(x) for x in v["version"].split(".")[:2]) for v in account.get("blender_versions") or [])
+    except ValueError:
+        return None
+
+
+def _upload(p):
+    try:
+        client = api.Client(token)
+        _set(progress=0.0)
+        up = client.upload(p["file"], p["name"] + ".blend", lambda x: _set(progress=x), lambda: _stop.is_set() or _quit.is_set())
+        if not up:
+            return
+        job = client.start(up, p["settings"])
+        with lock:
+            jobs.insert(0, {"id": job["id"], "url": job["url"], "name": p["name"], "out": p["out"], "got": [], "saved": False, **_shown(job)})
+            # A render still going stays, however old.
+            old = [j for i, j in enumerate(jobs) if i >= KEEP and j["saved"]]
+            jobs[:] = [j for j in jobs if j not in old]
+        _save_jobs()
+    finally:
+        shutil.rmtree(p["dir"], ignore_errors=True)
+
+
+def _shown(job):
+    keys = ("status", "error", "frames_done", "frames_total", "progress", "eta_seconds", "queue_position", "animation",
+            "credits_used", "credits_estimate", "free_minutes_used", "can_continue")
+    return {k: job.get(k) for k in keys}
+
+
+def cancel(job_id):
+    def go():
+        try:
+            api.Client(token).cancel(job_id)
+        except (api.ApiError, api.Offline) as e:
+            _set(error=str(e))
+        wake.set()
+    threading.Thread(target=go, daemon=True).start()
+
+
+# --- following and downloading ---
+
+def start_following():
+    global _follower
+    if not (_follower and _follower.is_alive()):
+        _quit.clear()
+        _follower = threading.Thread(target=_follow, daemon=True)
+        _follower.start()
+
+
+def pause():
+    """Offline by the person's choice: whatever is going on stops."""
+    if _follower and _follower.is_alive():
+        _quit.set()
+        _stop.set()
+        wake.set()
+
+
+def shut_down():
+    _quit.set()
+    _stop.set()
+    wake.set()
+    drop_pending()
+
+
+def _follow():
+    next_account = 0.0
+    while not _quit.is_set():
+        wake.clear()
+        key = token
+        open_jobs = [j for j in list(jobs) if not j["saved"]] if key else []
+        try:
+            if key and (open_jobs or time.monotonic() > next_account):
+                got = api.Client(key).options()
+                if key == token:
+                    _set(account=got)
+                next_account = time.monotonic() + 300
+            for j in open_jobs:
+                _step(api.Client(key), j)
+        except api.ApiError as e:
+            if e.status == 401 and key == token:
+                _forget_key()
+                _set(error="This connection was removed. Connect again.")
+        except api.Offline:
+            pass  # the next round tries again
+        except OSError as e:
+            _set(error=f"The files cannot be saved: {e.strerror or e}")
+        wake.wait(10 if open_jobs else 60)
+
+
+def _step(client, j):
+    try:
+        job = client.get(j["id"])
+    except api.ApiError as e:
+        if e.status == 404:  # deleted on the site
+            with lock:
+                j.update(saved=True, status="deleted")
+            _save_jobs()
+            return
+        raise
+    with lock:
+        j.update(_shown(job))
+    ended = job["status"] not in ACTIVE
+    if job.get("frames_done"):
+        _download(client, j)
+    # The MP4 is made after the last frame.
+    if ended and job.get("video") != "pending":
+        with lock:
+            j["saved"] = True
+    _save_jobs()
+
+
+def _download(client, j):
+    after = None
+    while not _quit.is_set():
+        page = client.files(j["id"], after)
+        for item in page["frames"] + ([page["video"]] if page.get("video") else []):
+            name = safe(item["name"])
+            if name in j["got"]:
+                continue
+            os.makedirs(j["out"], exist_ok=True)
+            api.download(item["url"], os.path.join(j["out"], name), item.get("size"))
+            with lock:
+                j["got"].append(name)
+            if _quit.is_set():
+                return
+        after = page.get("next_after")
+        if after is None:
+            return
+
+
+def safe(name):
+    """A file name from the network, as a plain name in our folder."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", os.path.basename(name)).strip(". ") or "file"

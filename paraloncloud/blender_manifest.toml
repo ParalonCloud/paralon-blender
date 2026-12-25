@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "paraloncloud"
+version = "0.1.2"
+name = "ParalonCloud Render"
+tagline = "Render frames and animations on cloud GPUs"
+maintainer = "ParalonCloud <contact@paraloncloud.com>"
+type = "add-on"
+website = "https://paraloncloud.com/render/blender-addon"
+tags = ["Render"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Send the scene to ParalonCloud and get the rendered files"
+files = "Pack a copy of the scene and save the rendered files"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]

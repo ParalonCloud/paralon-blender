@@ -1,0 +1,41 @@
+# A pushed tag vX.Y.Z becomes a release with the add-on and the index Blender
+# reads for installs and updates. https://paraloncloud.com/blender/index.json
+# and /paraloncloud.zip lead to the files of the latest release, so the names
+# never change.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release
+      id-token: write # the provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag matches the manifest and api.py
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$v\"" paraloncloud/blender_manifest.toml
+          grep -qx "VERSION = \"$v\"" paraloncloud/api.py
+      - run: sh tests/get-blender.sh 4.5 4.5.18
+      - run: sh build.sh
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/paraloncloud.zip
+      - run: gh release create "$GITHUB_REF_NAME" dist/paraloncloud.zip dist/index.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

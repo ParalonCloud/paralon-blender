@@ -1,0 +1,28 @@
+# Builds the add-on and tests it in the Blender versions we render with, on
+# every pull request and push to main. Nothing reaches ParalonCloud.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { series: "4.5", version: "4.5.18" }
+          - { series: "5.3", version: "5.3.1" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tests/get-blender.sh "${{ matrix.series }}" "${{ matrix.version }}"
+      - run: sh tests/run.sh
