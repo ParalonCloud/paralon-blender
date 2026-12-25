@@ -7,7 +7,7 @@ computer stays free.
 It uses [ParalonCloud](https://paraloncloud.com/render/blender), a paid service with a free trial and no
 credit card. The add-on itself is free and open source.
 
-![The panel in Blender, with an animation rendering](docs/panel.jpg)
+![The add-on's panel in Blender, with an animation at 31 of 72 frames, over an illustration of a dragon](docs/addon.jpg)
 
 ## Install
 
