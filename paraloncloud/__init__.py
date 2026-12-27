@@ -223,7 +223,7 @@ class PARALON_PT_panel(bpy.types.Panel):
             col.label(text=paying(work.account))
             price = work.account.get("price_per_4090_hour")
             if price:
-                col.label(text=f"${price:.2f} per hour of an RTX 4090")
+                col.label(text=f"${price:.2f} per hour of compute time")
 
         for j in list(work.jobs):
             box = layout.box()
