@@ -8,6 +8,8 @@ import bpy
 from . import api, work
 
 FORMATS = {"JPEG": "JPEG", "OPEN_EXR": "EXR", "OPEN_EXR_MULTILAYER": "EXR"}
+MAX_CAMERAS = 20
+ticked = {}  # scene name: the cameras ticked in the panel. Not kept in the file
 STEPS = {"connect": "Waiting for your browser", "prepare": "Packing the scene", "upload": "Uploading"}
 
 
@@ -21,6 +23,20 @@ def out_folder(name):
     if not base or not os.access(base, os.W_OK):
         base = os.path.join(os.path.expanduser("~"), "ParalonCloud")
     return os.path.join(base, "renders", f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}")
+
+
+def cameras(scene):
+    return sorted({ob.name for ob in scene.objects if ob.type == "CAMERA"}, key=str.lower)
+
+
+def chosen(scene):
+    """Ticked, and still in the scene. None ticked: the scene's own camera."""
+    return [n for n in cameras(scene) if n in ticked.get(scene.name, ())]
+
+
+@bpy.app.handlers.persistent
+def forget_cameras(*_):
+    ticked.clear()
 
 
 class PARALON_OT_connect(bpy.types.Operator):
@@ -76,6 +92,14 @@ class PARALON_OT_render(bpy.types.Operator):
                 settings["video"] = True
         else:
             settings["frame"] = scene.frame_current
+        views = chosen(scene)
+        if len(views) > MAX_CAMERAS:
+            self.report({"ERROR"}, f"Up to {MAX_CAMERAS} cameras in one render")
+            return {"CANCELLED"}
+        if len(views) > 1:
+            settings["shots"] = [{"camera": n} for n in views]
+        elif views:
+            settings["camera"] = views[0]
         name = os.path.splitext(os.path.basename(bpy.data.filepath))[0] or "untitled"
         copy = os.path.join(work.scratch(), "scene.blend")
         # A copy with the changes not saved yet; the open file stays as it is.
@@ -85,6 +109,28 @@ class PARALON_OT_render(bpy.types.Operator):
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
         work.render(bpy.app.binary_path, bpy.app.version[:2], copy, name, out_folder(name), settings)
+        return {"FINISHED"}
+
+
+class PARALON_OT_camera(bpy.types.Operator):
+    bl_idname = "paralon.camera"
+    bl_label = "Render This Camera"
+    bl_description = "Render the scene from the cameras ticked here. With none ticked, from the scene's own"
+    camera: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        ticked.setdefault(context.scene.name, set()).symmetric_difference_update({self.camera})
+        return {"FINISHED"}
+
+
+class PARALON_OT_cameras(bpy.types.Operator):
+    bl_idname = "paralon.cameras"
+    bl_label = "All Cameras"
+    bl_description = "Tick every camera of the scene, or none"
+
+    def execute(self, context):
+        names = cameras(context.scene)
+        ticked[context.scene.name] = set() if len(chosen(context.scene)) == len(names) else set(names)
         return {"FINISHED"}
 
 
@@ -127,7 +173,7 @@ class PARALON_OT_cancel(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (PARALON_OT_connect, PARALON_OT_disconnect, PARALON_OT_render, PARALON_OT_render_anyway, PARALON_OT_stop, PARALON_OT_cancel)
+CLASSES = (PARALON_OT_connect, PARALON_OT_disconnect, PARALON_OT_render, PARALON_OT_camera, PARALON_OT_cameras, PARALON_OT_render_anyway, PARALON_OT_stop, PARALON_OT_cancel)
 
 
 # --- the panel ---
@@ -173,6 +219,40 @@ def job_line(j):
     return done + (f", ${cost:.4f}" if cost else "")
 
 
+def group_line(j):
+    """A render of several cameras; each one's own line is under it."""
+    if j["status"] == "queued":
+        return "In the queue"
+    if j["status"] in work.ACTIVE:
+        return f"{j['frames_done'] or 0} of {j['frames_total']} frames"
+    if not j["saved"] and j["status"] in {"completed", "partial"}:
+        return "Saving the files"
+    cost = j.get("credits_used") or 0
+    return f"{j['frames_done'] or 0} of {j['frames_total']} frames, {len(j['views'])} cameras" + (f", ${cost:.4f}" if cost else "")
+
+
+def draw_cameras(layout, scene, context):
+    names, views = cameras(scene), chosen(scene)
+    if len(names) < 2:
+        return views
+    header, body = layout.panel("PARALON_cameras")
+    header.label(text=f"Cameras ({len(views)} of {len(names)})" if views else "Cameras")
+    if not body:
+        return views
+    row = body.row()
+    if len(views) > MAX_CAMERAS:
+        row.label(text=f"Up to {MAX_CAMERAS} in one render", icon="ERROR")
+    else:
+        row.label(text="" if views else "None ticked: the scene's own")
+    row.operator("paralon.cameras", text="None" if len(views) == len(names) else "All")
+    col = body.column(align=True)
+    for n in names:
+        row = col.row()
+        row.alignment = "LEFT"
+        row.operator("paralon.camera", text=n, translate=False, emboss=False, icon="CHECKBOX_HLT" if n in views else "CHECKBOX_DEHLT").camera = n
+    return views
+
+
 class PARALON_PT_panel(bpy.types.Panel):
     bl_label = "ParalonCloud"
     bl_idname = "PARALON_PT_panel"
@@ -211,12 +291,15 @@ class PARALON_PT_panel(bpy.types.Panel):
             row.operator("paralon.render_anyway")
             row.operator("paralon.stop")
         else:
+            views = draw_cameras(layout, scene, context)
+            which = f"{len(views)} cameras" if len(views) > 1 else views[0] if views else ""
             col = layout.column(align=True)
             col.scale_y = 1.3
-            col.operator("paralon.render", text=f"Render Frame {scene.frame_current}", icon="RENDER_STILL")
+            col.enabled = len(views) <= MAX_CAMERAS
+            col.operator("paralon.render", text=f"Render Frame {scene.frame_current}" + (f" ({which})" if which else ""), icon="RENDER_STILL")
             frames = scene.frame_end - scene.frame_start + 1
             if frames > 1:
-                col.operator("paralon.render", text=f"Render Animation ({frames} frames)", icon="RENDER_ANIMATION").animation = True
+                col.operator("paralon.render", text=f"Render Animation ({frames} frames{which and ', ' + which})", icon="RENDER_ANIMATION").animation = True
         if work.account:
             col = layout.column(align=True)
             col.active = False
@@ -227,16 +310,25 @@ class PARALON_PT_panel(bpy.types.Panel):
 
         for j in list(work.jobs):
             box = layout.box()
+            views = j.get("views")
+            line = job_line(j) if views is None else group_line(j)
             row = box.row(align=True)
-            row.label(text=j["name"], icon={"completed": "CHECKMARK", "failed": "ERROR"}.get(j["status"], "NONE" if j["saved"] else "RENDER_ANIMATION"))
+            row.label(text=j["name"], icon={"completed": "CHECKMARK", "failed": "ERROR", "partial": "ERROR"}.get(j["status"], "NONE" if j["saved"] else "RENDER_ANIMATION"))
             if j["got"]:
                 row.operator("wm.path_open", text="", icon="FILE_FOLDER").filepath = j["out"]
             row.operator("wm.url_open", text="", icon="URL").url = j["url"]
             if j["status"] in work.ACTIVE:
                 row.operator("paralon.cancel", text="", icon="X").job = j["id"]
-                box.progress(factor=(j.get("progress") or 0) / 100, text=job_line(j))
+                box.progress(factor=(j.get("progress") or 0) / 100, text=line)
             else:
-                box.label(text=job_line(j))
+                box.label(text=line)
+            # Each camera while it renders; after that only what went wrong.
+            col = box.column(align=True)
+            for v in views or []:
+                if not j["saved"]:
+                    col.label(text=f"{v['camera']}: {job_line(v)}", translate=False)
+                if v.get("error"):
+                    wrapped(col, f"{v['camera']}: {v['error']}", context)
             if j.get("error"):
                 wrapped(box, j["error"], context)
 
@@ -284,6 +376,7 @@ def register():
     for c in CLASSES + (PARALON_PT_panel, PARALON_Preferences):
         bpy.utils.register_class(c)
     bpy.types.TOPBAR_MT_render.append(render_menu)
+    bpy.app.handlers.load_post.append(forget_cameras)
     bpy.app.timers.register(tick, first_interval=1, persistent=True)
 
 
@@ -292,5 +385,7 @@ def unregister():
     if bpy.app.timers.is_registered(tick):
         bpy.app.timers.unregister(tick)
     bpy.types.TOPBAR_MT_render.remove(render_menu)
+    bpy.app.handlers.load_post.remove(forget_cameras)
+    ticked.clear()
     for c in reversed(CLASSES + (PARALON_PT_panel, PARALON_Preferences)):
         bpy.utils.unregister_class(c)

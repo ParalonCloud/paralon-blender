@@ -25,8 +25,10 @@ and drop it into Blender, or use **Preferences → Get Extensions → Install fr
 1. **Properties → Render → ParalonCloud → Connect.** Your browser opens; sign in and approve.
 2. **Render Frame** or **Render Animation**. The add-on packs a copy of the scene and sends it. Your open
    file is not changed.
+   With more than one camera in the scene, tick the ones to render under **Cameras**, up to 20. None
+   ticked: the scene's own camera, as in Blender.
 3. Keep working. The panel shows the progress and the cost, and each frame is saved in `renders/` next to
-   your `.blend` as soon as it is finished.
+   your `.blend` as soon as it is finished. In an animation from several cameras, each camera has a folder of its own.
 
 Engine, samples, resolution, frame range and PNG, JPEG or OpenEXR come from your scene. A render uses your
 free minutes first, then your credits.

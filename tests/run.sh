@@ -10,6 +10,9 @@ cp -r . "$tmp/src"; sh "$tmp/src/build.sh"
 mkdir "$tmp/p"; cp -r paraloncloud "$tmp/p/paraloncloud_t"; : > "$tmp/p/paraloncloud_t/__init__.py"
 blender -b --factory-startup --python-exit-code 3 -P tests/connect.py -- "$tmp/p" | grep "CONNECT OK"
 
+# Several cameras in one render, against an API played there
+blender -b --factory-startup --python-exit-code 3 -P tests/cameras.py -- "$tmp/p" | grep "CAMERAS OK"
+
 # Packing: what goes into the file, and what is named as missing
 want() { grep -qF "$2" "$tmp/$1/report.json" || { echo "$1: want $2"; cat "$tmp/$1/report.json"; exit 1; }; }
 for kind in good bad nocam; do
@@ -25,6 +28,10 @@ want bad 'File not found: gone'
 want bad 'not sent: seq'
 want bad 'Simulation not baked: Cube'
 want nocam 'no camera'
+# Cameras chosen in the panel: known by name, and then the scene needs none of its own
+again() { blender -b --factory-startup --disable-autoexec "$tmp/good/scene.blend" -P paraloncloud/prepare.py -- "$tmp/good/report.json" "$@" > "$tmp/good/log" 2>&1; }
+again Camera Side; want good '"errors": []'
+again Camera Gone; want good 'no camera called Gone'
 
 # Installed as a person would, it switches on and off
 export BLENDER_USER_RESOURCES="$tmp/user"

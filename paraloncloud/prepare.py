@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runs in a second Blender, in the background, on a copy of the scene:
 
-    blender -b --factory-startup --disable-autoexec copy.blend -P prepare.py -- report.json
+    blender -b --factory-startup --disable-autoexec copy.blend -P prepare.py -- report.json [camera ...]
 
 Puts what the scene uses into the file and writes down what cannot go in. The
 scene that is open in front of the person is never touched."""
@@ -76,7 +76,7 @@ def simulations(scene):
     return unbaked, on_disk
 
 
-def main(report_path):
+def main(report_path, *cameras):
     errors, warnings = [], []
     scene = bpy.context.scene
     missing = [os.path.basename(l.filepath) for l in bpy.data.libraries if not l.packed_file and not exists(l.filepath)]
@@ -123,7 +123,11 @@ def main(report_path):
     if scene.frame_step != 1:
         warnings.append("Frame Step is ignored: every frame is rendered")
 
-    if not scene.camera:
+    # Asked for by name in the cloud, so the names must have survived make_local.
+    gone = [n for n in cameras if n not in scene.objects or scene.objects[n].type != "CAMERA"]
+    if gone:
+        errors.append(f"The scene has no camera called {names(gone)}.")
+    elif not cameras and not scene.camera:
         errors.append("The scene has no camera.")
     if scene.render.engine not in ENGINES:
         errors.append("The render engine is not supported. Use Cycles, EEVEE or Workbench.")
@@ -134,4 +138,4 @@ def main(report_path):
         json.dump({"errors": errors, "warnings": warnings}, f)
 
 
-main(sys.argv[sys.argv.index("--") + 1])
+main(*sys.argv[sys.argv.index("--") + 1:])

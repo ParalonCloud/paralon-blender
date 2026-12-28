@@ -23,4 +23,6 @@ if "bad" in sys.argv:
     bpy.data.objects["Cube"].modifiers.new("c", "CLOTH")
 if "nocam" in sys.argv:
     bpy.data.objects.remove(bpy.data.objects["Camera"])
+else:
+    side = bpy.data.objects.new("Side", bpy.data.cameras.new("Side")); bpy.context.scene.collection.objects.link(side)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(d, "scene.blend"))
