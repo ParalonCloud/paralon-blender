@@ -8,7 +8,7 @@ import platform
 import requests
 
 BASE = os.environ.get("PARALON_BASE_URL", "https://paraloncloud.com").rstrip("/")
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 UA = f"ParalonCloud-Blender/{VERSION} ({platform.system()})"
 TIMEOUT = (15, 60)
 
@@ -106,6 +106,13 @@ class Client:
 
     def cancel(self, job_id):
         return self.call("POST", f"/{job_id}/cancel")
+
+    def group(self, group_id):
+        """Several cameras in one render, each with its own entry."""
+        return self.call("GET", f"/groups/{group_id}")
+
+    def cancel_group(self, group_id):
+        return self.call("POST", f"/groups/{group_id}/cancel")
 
     def files(self, job_id, after=None):
         return self.call("GET", f"/{job_id}/files", params={"after": after} if after is not None else {})

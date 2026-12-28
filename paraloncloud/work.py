@@ -14,6 +14,7 @@ from . import api, auth
 PREPARE = os.path.join(os.path.dirname(__file__), "prepare.py")
 ACTIVE = {"queued", "starting", "running"}
 KEEP = 8  # renders shown in the panel
+PAGES = 5  # cameras asked for their files in one round: the key has a limit per minute
 
 lock = threading.RLock()
 wake = threading.Event()
@@ -139,6 +140,11 @@ def render_anyway():
     return _run("upload", _upload, p)
 
 
+def cameras(settings):
+    """The cameras chosen in the panel; none is the scene's own."""
+    return [s["camera"] for s in settings.get("shots", [settings]) if s.get("camera")]
+
+
 def _prepare(blender, p):
     global pending
     keep = False
@@ -147,7 +153,7 @@ def _prepare(blender, p):
         log = os.path.join(p["dir"], "log.txt")
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         with open(log, "wb") as out:
-            proc = subprocess.Popen([blender, "-b", "--factory-startup", "--disable-autoexec", p["file"], "-P", PREPARE, "--", report],
+            proc = subprocess.Popen([blender, "-b", "--factory-startup", "--disable-autoexec", p["file"], "-P", PREPARE, "--", report, *cameras(p["settings"])],
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **flags)
             while proc.poll() is None:
                 if _stop.is_set() or _quit.is_set():
@@ -192,8 +198,14 @@ def _upload(p):
         if not up:
             return
         job = client.start(up, p["settings"])
+        new = {"id": job.get("group_id") if "shots" in p["settings"] else job["id"], "url": job["url"], "name": p["name"], "out": p["out"], "got": [], "saved": False}
+        if "shots" in p["settings"]:
+            new["views"] = []
+            _update_group(new, job)
+        else:
+            new.update(_shown(job))
         with lock:
-            jobs.insert(0, {"id": job["id"], "url": job["url"], "name": p["name"], "out": p["out"], "got": [], "saved": False, **_shown(job)})
+            jobs.insert(0, new)
             # A render still going stays, however old.
             old = [j for i, j in enumerate(jobs) if i >= KEEP and j["saved"]]
             jobs[:] = [j for j in jobs if j not in old]
@@ -208,10 +220,33 @@ def _shown(job):
     return {k: job.get(k) for k in keys}
 
 
+def _update_group(j, group):
+    """A render of several cameras: one entry in the panel, with a view for
+    each camera that is followed and saved as a render of its own."""
+    known = {v["id"]: v for v in j["views"]}
+    views = []
+    # Right after the start the answer may come without its list.
+    for r in group.get("renders") or []:
+        v = known.get(r["id"]) or {"id": r["id"], "camera": r.get("camera") or "", "got": [], "seen": 0, "saved": False}
+        # The camera is cleared by the site when the file has none of that name.
+        name = safe(r.get("name") or v["camera"] or r["id"][:8])
+        v["out"] = os.path.join(j["out"], name) if r.get("animation") else j["out"]
+        v.update(_shown(r), video=r.get("video"))
+        views.append(v)
+    done, total = group.get("frames_done") or 0, group.get("frames_total") or 0
+    with lock:
+        if views:
+            j["views"] = views
+        j.update(_shown(group), progress=100 * done / total if total else 0, animation=True)
+
+
 def cancel(job_id):
+    group = any(j["id"] == job_id and "views" in j for j in list(jobs))
+
     def go():
         try:
-            api.Client(token).cancel(job_id)
+            client = api.Client(token)
+            (client.cancel_group if group else client.cancel)(job_id)
         except (api.ApiError, api.Offline) as e:
             _set(error=str(e))
         wake.set()
@@ -270,7 +305,7 @@ def _follow():
 
 def _step(client, j):
     try:
-        job = client.get(j["id"])
+        job = (client.group if "views" in j else client.get)(j["id"])
     except api.ApiError as e:
         if e.status == 404:  # deleted on the site
             with lock:
@@ -278,6 +313,8 @@ def _step(client, j):
             _save_jobs()
             return
         raise
+    if "views" in j:
+        return _step_group(client, j, job)
     with lock:
         j.update(_shown(job))
     ended = job["status"] not in ACTIVE
@@ -287,6 +324,35 @@ def _step(client, j):
     if ended and job.get("video") != "pending":
         with lock:
             j["saved"] = True
+    _save_jobs()
+
+
+def _step_group(client, j, group):
+    _update_group(j, group)
+    asked = 0
+    # Those with the most to fetch first, so that none waits for good.
+    for v in sorted(j["views"], key=lambda v: v["seen"] - (v["frames_done"] or 0)):
+        done = v["frames_done"] or 0
+        ended = v["status"] not in ACTIVE and v["video"] != "pending"
+        if v["saved"] or _quit.is_set():
+            continue
+        if done and (ended or done > v["seen"]):
+            if asked == PAGES:
+                break
+            asked += 1
+            try:
+                _download(client, v)
+            except api.ApiError as e:
+                # One camera's files gone must not hold up the others.
+                if e.status in (401, 429):
+                    raise
+            if _quit.is_set():
+                break
+        with lock:
+            v["seen"], v["saved"] = done, ended
+    with lock:
+        j["got"] = [n for v in j["views"] for n in v["got"]]
+        j["saved"] = bool(j["views"]) and all(v["saved"] for v in j["views"])
     _save_jobs()
 
 
