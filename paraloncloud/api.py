@@ -8,7 +8,7 @@ import platform
 import requests
 
 BASE = os.environ.get("PARALON_BASE_URL", "https://paraloncloud.com").rstrip("/")
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 UA = f"ParalonCloud-Blender/{VERSION} ({platform.system()})"
 TIMEOUT = (15, 60)
 
@@ -106,6 +106,10 @@ class Client:
 
     def cancel(self, job_id):
         return self.call("POST", f"/{job_id}/cancel")
+
+    def go_on(self, job_id, group=False):
+        """The frames it lacks, in the same render: free minutes, then credits."""
+        return self.call("POST", f"{'/groups' if group else ''}/{job_id}/continue", json={})
 
     def group(self, group_id):
         """Several cameras in one render, each with its own entry."""

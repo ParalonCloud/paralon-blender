@@ -25,6 +25,8 @@ and drop it into Blender, or use **Preferences → Get Extensions → Install fr
 1. **Properties → Render → ParalonCloud → Connect.** Your browser opens; sign in and approve.
 2. **Render Frame** or **Render Animation**. The add-on packs a copy of the scene and sends it. Your open
    file is not changed.
+   **Test First**, for an animation of 10 frames or more, renders 6 frames of it at final quality and
+   shows what the rest costs. **Render the Rest** goes on in the same render: they are not paid again.
    With more than one camera in the scene, tick the ones to render under **Cameras**, up to 20. None
    ticked: the scene's own camera, as in Blender.
 3. Keep working. The panel shows the progress and the cost, and each frame is saved in `renders/` next to

@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "paraloncloud"
-version = "0.2.0"
+version = "0.3.0"
 name = "ParalonCloud Render"
 tagline = "Render frames and animations on cloud GPUs"
 maintainer = "ParalonCloud <contact@paraloncloud.com>"
