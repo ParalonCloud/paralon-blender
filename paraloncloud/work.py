@@ -216,7 +216,7 @@ def _upload(p):
 
 def _shown(job):
     keys = ("status", "error", "frames_done", "frames_total", "progress", "eta_seconds", "queue_position", "animation",
-            "credits_used", "credits_estimate", "free_minutes_used", "can_continue")
+            "credits_used", "credits_estimate", "free_minutes_used", "can_continue", "test_frames", "rest")
     return {k: job.get(k) for k in keys}
 
 
@@ -251,6 +251,44 @@ def cancel(job_id):
             _set(error=str(e))
         wake.set()
     threading.Thread(target=go, daemon=True).start()
+
+
+def tested(j):
+    """Its test frames are done, and the rest waits for a word."""
+    return bool(j.get("can_continue")) and any(v["status"] == "completed" and v.get("test_frames") for v in j.get("views") or [j])
+
+
+def go_on(job_id):
+    """Render the rest: after a test, or where the render stopped."""
+    j = next((j for j in list(jobs) if j["id"] == job_id), None)
+    return bool(j) and _run("continue", _go_on, j)
+
+
+def _go_on(j):
+    group = "views" in j
+    client = api.Client(token)
+    try:
+        job = client.go_on(j["id"], group)
+    except api.ApiError as e:
+        # Continued on the site already: follow it here.
+        if e.code != "job_active":
+            if e.status in (404, 409, 410):
+                with lock:
+                    j["can_continue"] = False
+                _save_jobs()
+            raise
+        job = (client.group if group else client.get)(j["id"])
+    with lock:
+        for v in j["views"] if group else [j]:
+            if v.get("can_continue") or v is j:
+                # The MP4 of what there was is made again, with every frame.
+                v.update(saved=False, got=[n for n in v["got"] if not n.lower().endswith(".mp4")])
+        j["saved"] = False
+        if group:
+            _update_group(j, job)
+        else:
+            j.update(_shown(job))
+    _save_jobs()
 
 
 # --- following and downloading ---

@@ -13,6 +13,9 @@ blender -b --factory-startup --python-exit-code 3 -P tests/connect.py -- "$tmp/p
 # Several cameras in one render, against an API played there
 blender -b --factory-startup --python-exit-code 3 -P tests/cameras.py -- "$tmp/p" | grep "CAMERAS OK"
 
+# A test, then the rest of the same render
+blender -b --factory-startup --python-exit-code 3 -P tests/test_first.py -- "$tmp/p" | grep "TEST FIRST OK"
+
 # Packing: what goes into the file, and what is named as missing
 want() { grep -qF "$2" "$tmp/$1/report.json" || { echo "$1: want $2"; cat "$tmp/$1/report.json"; exit 1; }; }
 for kind in good bad nocam; do

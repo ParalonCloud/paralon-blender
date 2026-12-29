@@ -9,8 +9,9 @@ from . import api, work
 
 FORMATS = {"JPEG": "JPEG", "OPEN_EXR": "EXR", "OPEN_EXR_MULTILAYER": "EXR"}
 MAX_CAMERAS = 20
+TEST_FROM, TEST_FRAMES = 10, 6  # the shortest animation with a test, and what it renders
 ticked = {}  # scene name: the cameras ticked in the panel. Not kept in the file
-STEPS = {"connect": "Waiting for your browser", "prepare": "Packing the scene", "upload": "Uploading"}
+STEPS = {"connect": "Waiting for your browser", "prepare": "Packing the scene", "upload": "Uploading", "continue": "Starting"}
 
 
 def online():
@@ -75,6 +76,13 @@ class PARALON_OT_render(bpy.types.Operator):
     bl_label = "Render on ParalonCloud"
     bl_description = "Send a copy of the scene to cloud GPUs and save the result beside your file. Uses your free minutes, then your credits"
     animation: bpy.props.BoolProperty(options={"SKIP_SAVE"})
+    test: bpy.props.BoolProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.test:
+            return f"Render {TEST_FRAMES} frames across the animation at final quality, and see what the rest costs. They count toward the full render"
+        return cls.bl_description
 
     @classmethod
     def poll(cls, context):
@@ -90,6 +98,8 @@ class PARALON_OT_render(bpy.types.Operator):
             settings.update(frame_start=scene.frame_start, frame_end=scene.frame_end)
             if settings["format"] != "EXR":
                 settings["video"] = True
+            if self.test and scene.frame_end - scene.frame_start + 1 >= TEST_FROM:
+                settings["test"] = True
         else:
             settings["frame"] = scene.frame_current
         views = chosen(scene)
@@ -173,7 +183,22 @@ class PARALON_OT_cancel(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (PARALON_OT_connect, PARALON_OT_disconnect, PARALON_OT_render, PARALON_OT_camera, PARALON_OT_cameras, PARALON_OT_render_anyway, PARALON_OT_stop, PARALON_OT_cancel)
+class PARALON_OT_go_on(bpy.types.Operator):
+    bl_idname = "paralon.go_on"
+    bl_label = "Render the Rest"
+    bl_description = "Render the frames that are missing, in the same render. Uses your free minutes, then your credits"
+    job: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return online() and bool(work.token) and not work.busy
+
+    def execute(self, context):
+        work.go_on(self.job)
+        return {"FINISHED"}
+
+
+CLASSES = (PARALON_OT_connect, PARALON_OT_disconnect, PARALON_OT_render, PARALON_OT_camera, PARALON_OT_cameras, PARALON_OT_render_anyway, PARALON_OT_stop, PARALON_OT_cancel, PARALON_OT_go_on)
 
 
 # --- the panel ---
@@ -202,6 +227,22 @@ def paying(a):
     return ", ".join(parts)
 
 
+def minutes(m):
+    return f"{m * 60:.0f} s" if m < 1 else f"{m:.1f} min" if m < 10 else f"{m:.0f} min"
+
+
+def rest_line(rest, a):
+    """What the rest comes to, and in dollars when the free minutes do not cover it."""
+    low, high = minutes(rest["minutes_low"]), minutes(rest["minutes_high"])
+    if low.split()[1] == high.split()[1] and low != high:
+        low = low.split()[0]
+    text = "The rest: about " + (low if low == high else f"{low} to {high}") + " of compute time"
+    if (a.get("free_minutes_left") or 0) >= rest["minutes_high"]:
+        return text + ", covered by your free minutes"
+    low, high = f"${rest['credits_low']:.2f}", f"${rest['credits_high']:.2f}"
+    return text + ", " + (low if low == high else f"{low} to {high}")
+
+
 def job_line(j):
     if j["status"] == "queued":
         n = j.get("queue_position")
@@ -215,6 +256,8 @@ def job_line(j):
     if j["status"] == "completed" and not j["saved"]:
         return "Saving the files"
     cost = j.get("credits_used") or 0
+    if work.tested(j):
+        return f"Test ready, {j['frames_done'] or 0} frames" + (f", ${cost:.4f}" if cost else "")
     done = f"{j['frames_done'] or 0} of {j['frames_total']} frames" if j["animation"] else {"completed": "Done"}.get(j["status"], j["status"].capitalize())
     return done + (f", ${cost:.4f}" if cost else "")
 
@@ -228,6 +271,8 @@ def group_line(j):
     if not j["saved"] and j["status"] in {"completed", "partial"}:
         return "Saving the files"
     cost = j.get("credits_used") or 0
+    if work.tested(j):
+        return f"Test ready, {j['frames_done'] or 0} frames, {len(j['views'])} cameras" + (f", ${cost:.4f}" if cost else "")
     return f"{j['frames_done'] or 0} of {j['frames_total']} frames, {len(j['views'])} cameras" + (f", ${cost:.4f}" if cost else "")
 
 
@@ -300,6 +345,9 @@ class PARALON_PT_panel(bpy.types.Panel):
             frames = scene.frame_end - scene.frame_start + 1
             if frames > 1:
                 col.operator("paralon.render", text=f"Render Animation ({frames} frames{which and ', ' + which})", icon="RENDER_ANIMATION").animation = True
+            if frames >= TEST_FROM:
+                op = col.operator("paralon.render", text=f"Test First ({TEST_FRAMES} frames{which and ', ' + which})", icon="VIEWZOOM")
+                op.animation = op.test = True
         if work.account:
             col = layout.column(align=True)
             col.active = False
@@ -331,6 +379,12 @@ class PARALON_PT_panel(bpy.types.Panel):
                     wrapped(col, f"{v['camera']}: {v['error']}", context)
             if j.get("error"):
                 wrapped(box, j["error"], context)
+            if j.get("can_continue") and j["status"] not in work.ACTIVE:
+                rest = j.get("rest") if work.tested(j) else None
+                if rest:
+                    wrapped(box, rest_line(rest, work.account), context)
+                text = "Render the Rest" + (f" ({rest['frames']} frames)" if rest else "")
+                box.operator("paralon.go_on", text=text if work.tested(j) else "Render the Missing Frames", icon="PLAY").job = j["id"]
 
 
 class PARALON_Preferences(bpy.types.AddonPreferences):
