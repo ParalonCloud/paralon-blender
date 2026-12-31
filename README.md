@@ -35,11 +35,15 @@ and drop it into Blender, or use **Preferences → Get Extensions → Install fr
 Engine, samples, resolution, frame range and PNG, JPEG or OpenEXR come from your scene. A render uses your
 free minutes first, then your credits.
 
-## What it cannot send yet
+## What it sends
 
-Image sequences and videos used as textures, Alembic and USD files, and simulations saved outside the
-`.blend`. The add-on lists them before it sends anything, and you choose whether to render without them.
-Simulations baked into the file work. Add-ons you use to build the scene are not installed in the cloud.
+Textures, fonts and linked `.blend` files are packed into the copy. What a `.blend` cannot hold goes beside
+it in a ZIP, which the add-on makes by itself: baked simulations (cloth, particles, rigid bodies, fluid and
+smoke, geometry nodes), Alembic, USD, VDB and image sequences, videos. The whole project can have 20 GB, and
+40 GB unpacked.
+
+A file that is not found and a simulation that is not baked are listed before anything is sent, and you
+choose whether to render without them. Add-ons you use to build the scene are not installed in the cloud.
 
 ## Development
 

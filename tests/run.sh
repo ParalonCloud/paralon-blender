@@ -16,6 +16,9 @@ blender -b --factory-startup --python-exit-code 3 -P tests/cameras.py -- "$tmp/p
 # A test, then the rest of the same render
 blender -b --factory-startup --python-exit-code 3 -P tests/test_first.py -- "$tmp/p" | grep "TEST FIRST OK"
 
+# A project: what a .blend cannot hold goes beside it in a ZIP
+blender -b --factory-startup --python-exit-code 3 -P tests/project.py -- "$tmp/p" | grep "PROJECT OK"
+
 # Packing: what goes into the file, and what is named as missing
 want() { grep -qF "$2" "$tmp/$1/report.json" || { echo "$1: want $2"; cat "$tmp/$1/report.json"; exit 1; }; }
 for kind in good bad nocam; do
@@ -28,7 +31,7 @@ for kind in good bad nocam; do
 done
 want good '"errors": [], "warnings": []'
 want bad 'File not found: gone'
-want bad 'not sent: seq'
+want bad '/tex.png", "files/'
 want bad 'Simulation not baked: Cube'
 want nocam 'no camera'
 # Cameras chosen in the panel: known by name, and then the scene needs none of its own
