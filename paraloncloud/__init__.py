@@ -118,7 +118,7 @@ class PARALON_OT_render(bpy.types.Operator):
         except RuntimeError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        work.render(bpy.app.binary_path, bpy.app.version[:2], copy, name, out_folder(name), settings)
+        work.render(bpy.app.binary_path, bpy.app.version[:2], copy, name, out_folder(name), settings, bpy.data.filepath)
         return {"FINISHED"}
 
 
@@ -316,8 +316,8 @@ class PARALON_PT_panel(bpy.types.Panel):
             wrapped(layout.box(), work.error, context, "ERROR")
         if work.busy:
             row = layout.row(align=True)
-            if work.busy == "upload":
-                row.progress(factor=work.progress, text=f"Uploading {work.progress:.0%}")
+            if work.busy in {"pack", "upload"}:
+                row.progress(factor=work.progress, text=f"{'Packing' if work.busy == 'pack' else 'Uploading'} {work.progress:.0%}")
             else:
                 row.label(text=STEPS[work.busy] + "...", icon="SORTTIME")
             row.operator("paralon.stop", text="", icon="X")

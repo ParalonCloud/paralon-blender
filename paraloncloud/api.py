@@ -8,7 +8,7 @@ import platform
 import requests
 
 BASE = os.environ.get("PARALON_BASE_URL", "https://paraloncloud.com").rstrip("/")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 UA = f"ParalonCloud-Blender/{VERSION} ({platform.system()})"
 TIMEOUT = (15, 60)
 

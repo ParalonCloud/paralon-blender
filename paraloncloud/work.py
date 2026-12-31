@@ -8,11 +8,14 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 
 from . import api, auth
 
 PREPARE = os.path.join(os.path.dirname(__file__), "prepare.py")
 ACTIVE = {"queued", "starting", "running"}
+PACKED = (".blend", ".png", ".jpg", ".jpeg", ".exr", ".webp", ".mp4", ".mov", ".mkv", ".vdb", ".abc")  # smaller in no ZIP
+MOST = 40 << 30  # bytes the machines unpack
 KEEP = 8  # renders shown in the panel
 PAGES = 5  # cameras asked for their files in one round: the key has a limit per minute
 
@@ -122,10 +125,11 @@ def drop_pending():
         pending = None
 
 
-def render(blender, version, copy, name, out, settings):
-    """copy: the open scene, saved into a folder of its own by the caller."""
+def render(blender, version, copy, name, out, settings, origin=""):
+    """copy: the open scene, saved into a folder of its own by the caller.
+    origin: where the scene itself is saved, "" when it never was."""
     drop_pending()
-    ok = _run("prepare", _prepare, blender, {"dir": os.path.dirname(copy), "file": copy, "name": name, "out": out, "settings": settings, "version": version})
+    ok = _run("prepare", _prepare, blender, {"dir": os.path.dirname(copy), "file": copy, "name": name, "out": out, "settings": settings, "version": version, "origin": origin})
     if not ok:
         shutil.rmtree(os.path.dirname(copy), ignore_errors=True)
     return ok
@@ -151,10 +155,11 @@ def _prepare(blender, p):
     try:
         report = os.path.join(p["dir"], "report.json")
         log = os.path.join(p["dir"], "log.txt")
+        env = {**os.environ, "PARALON_ORIGIN": p.get("origin", "")}
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         with open(log, "wb") as out:
             proc = subprocess.Popen([blender, "-b", "--factory-startup", "--disable-autoexec", p["file"], "-P", PREPARE, "--", report, *cameras(p["settings"])],
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **flags)
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env, **flags)
             while proc.poll() is None:
                 if _stop.is_set() or _quit.is_set():
                     proc.kill()
@@ -166,6 +171,7 @@ def _prepare(blender, p):
             raise api.ApiError(0, "prepare", "The scene could not be packed. Pack it with File > External Data > Pack Resources and try again.")
         if found["errors"]:
             raise api.ApiError(0, "scene", " ".join(found["errors"]))
+        p["files"] = found.get("files") or []
         newest = newest_blender()
         if newest and p["version"] > newest:
             found["warnings"].append("What only Blender {}.{} has: the render uses {}.{}".format(*p["version"], *newest))
@@ -190,11 +196,47 @@ def newest_blender():
         return None
 
 
+def _project(p):
+    """The ZIP of the scene and the files beside it; None when stopped."""
+    files = [[p["file"], p["name"] + ".blend"], *p["files"]]
+    try:
+        total = sum(os.path.getsize(path) for path, _ in files)
+    except OSError as e:
+        raise api.ApiError(0, "file", f"A file of the scene cannot be read: {os.path.basename(e.filename or '')}") from e
+    if total > MOST:
+        raise api.ApiError(0, "size", f"The project is {total / (1 << 30):.0f} GB. The limit is {MOST >> 30} GB.")
+    if total > shutil.disk_usage(p["dir"]).free:
+        raise api.ApiError(0, "disk", f"Not enough free disk space to pack the project: it needs {total / (1 << 30):.1f} GB.")
+    out, done = os.path.join(p["dir"], "project.zip"), 0
+    with zipfile.ZipFile(out, "w") as z:
+        for path, inside in files:
+            info = zipfile.ZipInfo(inside, (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED if path.lower().endswith(PACKED) else zipfile.ZIP_DEFLATED
+            info._compresslevel = 1  # a large cache should not take minutes
+            info.external_attr = 0o644 << 16
+            size = os.path.getsize(path)
+            with open(path, "rb") as src, z.open(info, "w", force_zip64=size > 1 << 30) as to:
+                while chunk := src.read(1 << 20):
+                    if _stop.is_set() or _quit.is_set():
+                        return None
+                    to.write(chunk)
+                    done += len(chunk)
+                    _set(progress=done / max(total, 1))
+    return out
+
+
 def _upload(p):
     try:
         client = api.Client(token)
         _set(progress=0.0)
-        up = client.upload(p["file"], p["name"] + ".blend", lambda x: _set(progress=x), lambda: _stop.is_set() or _quit.is_set())
+        file, kind = p["file"], ".blend"
+        if p.get("files"):
+            _set(busy="pack")
+            file, kind = _project(p), ".zip"
+            if not file:
+                return
+            _set(busy="upload", progress=0.0)
+        up = client.upload(file, p["name"] + kind, lambda x: _set(progress=x), lambda: _stop.is_set() or _quit.is_set())
         if not up:
             return
         job = client.start(up, p["settings"])
